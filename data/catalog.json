@@ -1,0 +1,214 @@
+{
+  "products": [
+    {
+      "id": "am-m35-6",
+      "name": "Galaxy M35 5G",
+      "brand": "Samsung",
+      "store": "Amazon",
+      "price_inr": 14999,
+      "ram_gb": 6,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "fk-m35-8",
+      "name": "Galaxy M35 5G",
+      "brand": "Samsung",
+      "store": "Flipkart",
+      "price_inr": 16999,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "cr-m35-8",
+      "name": "Galaxy M35 5G",
+      "brand": "Samsung",
+      "store": "Croma",
+      "price_inr": 14999,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": false
+    },
+    {
+      "id": "cr-a35",
+      "name": "Galaxy A35 5G",
+      "brand": "Samsung",
+      "store": "Croma",
+      "price_inr": 24999,
+      "ram_gb": 8,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "fk-a16",
+      "name": "Galaxy A16 5G",
+      "brand": "Samsung",
+      "store": "Flipkart",
+      "price_inr": 17999,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "am-nord-ce4",
+      "name": "Nord CE4",
+      "brand": "OnePlus",
+      "store": "Amazon",
+      "price_inr": 21999,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "cr-nord-ce4",
+      "name": "Nord CE4",
+      "brand": "OnePlus",
+      "store": "Croma",
+      "price_inr": 23999,
+      "ram_gb": 8,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "fk-g64",
+      "name": "Moto G64 5G",
+      "brand": "Motorola",
+      "store": "Flipkart",
+      "price_inr": 13499,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "fk-edge50",
+      "name": "Edge 50 Fusion",
+      "brand": "Motorola",
+      "store": "Flipkart",
+      "price_inr": 22999,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "am-note13",
+      "name": "Redmi Note 13 5G",
+      "brand": "Xiaomi",
+      "store": "Amazon",
+      "price_inr": 13499,
+      "ram_gb": 6,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "fk-note13",
+      "name": "Redmi Note 13 5G",
+      "brand": "Xiaomi",
+      "store": "Flipkart",
+      "price_inr": 15999,
+      "ram_gb": 8,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "am-narzo",
+      "name": "Narzo 70 Pro 5G",
+      "brand": "realme",
+      "store": "Amazon",
+      "price_inr": 16999,
+      "ram_gb": 8,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "cr-v30",
+      "name": "V30 5G",
+      "brand": "vivo",
+      "store": "Croma",
+      "price_inr": 29999,
+      "ram_gb": 8,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "am-13r",
+      "name": "13R",
+      "brand": "OnePlus",
+      "store": "Amazon",
+      "price_inr": 42999,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "cr-iphone15",
+      "name": "iPhone 15",
+      "brand": "Apple",
+      "store": "Croma",
+      "price_inr": 54999,
+      "ram_gb": 6,
+      "storage_gb": 128,
+      "in_stock": true
+    }
+  ],
+  "coupons": [
+    {
+      "code": "SAVE500",
+      "discount_type": "flat",
+      "discount_value": 500,
+      "min_cart_value_inr": 15000,
+      "is_expired": false
+    },
+    {
+      "code": "HDFC10",
+      "discount_type": "percent",
+      "discount_value": 10,
+      "min_cart_value_inr": 10000,
+      "is_expired": false,
+      "required_card": "HDFC",
+      "max_discount_inr": 2000
+    },
+    {
+      "code": "SBI1500",
+      "discount_type": "flat",
+      "discount_value": 1500,
+      "min_cart_value_inr": 18000,
+      "is_expired": false,
+      "required_card": "SBI"
+    },
+    {
+      "code": "GALAXY7",
+      "discount_type": "percent",
+      "discount_value": 7,
+      "min_cart_value_inr": 12000,
+      "is_expired": false,
+      "applicable_brands": [
+        "Samsung"
+      ]
+    },
+    {
+      "code": "NORD1000",
+      "discount_type": "flat",
+      "discount_value": 1000,
+      "min_cart_value_inr": 20000,
+      "is_expired": false,
+      "applicable_brands": [
+        "OnePlus"
+      ]
+    },
+    {
+      "code": "BIG3000",
+      "discount_type": "flat",
+      "discount_value": 3000,
+      "min_cart_value_inr": 40000,
+      "is_expired": false
+    },
+    {
+      "code": "OLD50",
+      "discount_type": "percent",
+      "discount_value": 50,
+      "min_cart_value_inr": 0,
+      "is_expired": true
+    }
+  ]
+}

@@ -79,3 +79,12 @@ class CheckResult(_Schema):
 class EvalReport(_Schema):
     passed: bool
     checks: list[CheckResult]
+
+
+class AgentRunResult(_Schema):
+    output: AgentOutput
+    version: Literal["v1", "v2"]
+    api_calls: NonNegativeInt
+    total_tokens: NonNegativeInt
+    latency_ms: NonNegativeInt
+    guardrail_retries: NonNegativeInt

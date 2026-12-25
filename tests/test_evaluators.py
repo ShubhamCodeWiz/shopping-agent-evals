@@ -7,8 +7,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pydantic import ValidationError
 
-from evaluators import cheapest_eligible, evaluate, final_price
-from schemas import AgentOutput, Catalog, Coupon, Product, UserQuery
+from evals.evaluators import cheapest_eligible, evaluate
+from shared.pricing import final_price
+from shared.schemas import AgentOutput, Catalog, Coupon, Product, UserQuery
 
 CATALOG = Catalog.model_validate_json(
     (Path(__file__).parents[1] / "data/catalog.json").read_bytes()

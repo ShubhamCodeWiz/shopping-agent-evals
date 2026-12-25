@@ -1,4 +1,5 @@
-from schemas import (
+from shared.pricing import final_price, find_coupon, find_product, requirement_error
+from shared.schemas import (
     AgentOutput,
     Catalog,
     CheckResult,
@@ -9,62 +10,12 @@ from schemas import (
 )
 
 
-def final_price(product: Product, coupon: Coupon | None, query: UserQuery) -> int:
-    price = product.price_inr
-    if coupon is None:
-        return price
-    if coupon.is_expired:
-        raise ValueError(
-            f"{coupon.code} has expired. Remove it or select an active coupon."
-        )
-    if price < coupon.min_cart_value_inr:
-        raise ValueError(
-            f"{coupon.code} requires at least ₹{coupon.min_cart_value_inr}, got ₹{price}. Remove it or choose a qualifying listing."
-        )
-    if coupon.required_card is not None and coupon.required_card.casefold() not in (
-        card.casefold() for card in query.user_cards
-    ):
-        raise ValueError(
-            f"{coupon.code} requires a {coupon.required_card} card, available cards: {query.user_cards}. Remove it or use a compatible coupon."
-        )
-    if coupon.applicable_brands is not None and product.brand.casefold() not in (
-        brand.casefold() for brand in coupon.applicable_brands
-    ):
-        raise ValueError(
-            f"{coupon.code} requires one of {coupon.applicable_brands}, got {product.brand}. Remove it or choose a qualifying brand."
-        )
-
-    if coupon.applicable_stores is not None and product.store.casefold() not in (
-        store.casefold() for store in coupon.applicable_stores
-    ):
-        raise ValueError(
-            f"{coupon.code} requires one of {coupon.applicable_stores}, got {product.store}. Remove it or choose a qualifying store."
-        )
-
-    discount = coupon.discount_value
-    if coupon.discount_type == "percent":
-        discount = price * discount // 100
-        if coupon.max_discount_inr is not None:
-            discount = min(discount, coupon.max_discount_inr)
-    return max(0, price - discount)
-
-
-def _requirement_error(product: Product, query: UserQuery) -> str | None:
-    if query.brand is not None and product.brand.casefold() != query.brand.casefold():
-        return f"Requested {query.brand}, got {product.brand}. Choose a listing from the requested brand."
-    if query.min_ram_gb is not None and product.ram_gb < query.min_ram_gb:
-        return f"Only {product.ram_gb} GB RAM, choose a variant with at least {query.min_ram_gb} GB"
-    if query.min_storage_gb is not None and product.storage_gb < query.min_storage_gb:
-        return f"Only {product.storage_gb} GB storage, choose a variant with at least {query.min_storage_gb} GB"
-    return None
-
-
 def cheapest_eligible(
     query: UserQuery, catalog: Catalog
 ) -> tuple[Product, Coupon | None, int] | None:
     best: tuple[Product, Coupon | None, int] | None = None
     for product in catalog.products:
-        if not product.in_stock or _requirement_error(product, query):
+        if not product.in_stock or requirement_error(product, query):
             continue
         for coupon in [None, *catalog.coupons]:
             try:
@@ -74,19 +25,6 @@ def cheapest_eligible(
             if price <= query.budget_inr and (best is None or price < best[2]):
                 best = product, coupon, price
     return best
-
-
-def _product(output: AgentOutput, catalog: Catalog) -> Product | None:
-    return next(
-        (p for p in catalog.products if p.id == output.recommended_product_id), None
-    )
-
-
-def _coupon(output: AgentOutput, catalog: Catalog) -> Coupon | None:
-    if output.applied_coupon_code is None:
-        return None
-    code = output.applied_coupon_code.casefold()
-    return next((c for c in catalog.coupons if c.code.casefold() == code), None)
 
 
 def _result(name: str, error: str | None = None) -> CheckResult:
@@ -104,8 +42,8 @@ def _grounded_deal(
 ) -> tuple[Product, Coupon | None] | CheckResult:
     if output.recommended_product_id is None:
         return _skip(name, "No product recommended")
-    product = _product(output, catalog)
-    coupon = _coupon(output, catalog)
+    product = find_product(output.recommended_product_id, catalog)
+    coupon = find_coupon(output.applied_coupon_code, catalog)
     if product is None:
         error = f"Unknown product {output.recommended_product_id!r}. Use an exact catalog ID."
     elif not product.in_stock:
@@ -132,7 +70,7 @@ def check_requirements(
     deal = _grounded_deal("requirements", output, catalog)
     if isinstance(deal, CheckResult):
         return deal
-    return _result("requirements", _requirement_error(deal[0], query))
+    return _result("requirements", requirement_error(deal[0], query))
 
 
 def _actual_price(

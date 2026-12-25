@@ -5,7 +5,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from evaluators import evaluate
+from evaluators import evaluate, final_price
 from schemas import AgentOutput, Catalog, UserQuery
 
 CATALOG = Catalog.model_validate_json(
@@ -100,3 +100,7 @@ def test_abstention() -> None:
         assert any(c.name == "abstention" and not c.passed for c in report.checks)
 
 
+def test_coupon_brand_case() -> None:
+    product = CATALOG.products[0]
+    coupon = CATALOG.coupons[3].model_copy(update={"applicable_brands": ["samsung"]})
+    assert final_price(product, coupon, SAMSUNG) == 13950

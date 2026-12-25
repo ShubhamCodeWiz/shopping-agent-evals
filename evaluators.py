@@ -21,12 +21,12 @@ def final_price(product: Product, coupon: Coupon | None, query: UserQuery) -> in
         )
     if (
         coupon.required_card is not None
-        and coupon.required_card not in query.user_cards
+        and coupon.required_card.casefold() not in (card.casefold() for card in query.user_cards)
     ):
         raise ValueError(f"{coupon.code} requires a {coupon.required_card} card")
     if (
         coupon.applicable_brands is not None
-        and product.brand not in coupon.applicable_brands
+        and product.brand.casefold() not in (brand.casefold() for brand in coupon.applicable_brands)
     ):
         raise ValueError(f"{coupon.code} does not apply to {product.brand}")
     discount = coupon.discount_value

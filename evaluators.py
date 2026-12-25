@@ -14,24 +14,32 @@ def final_price(product: Product, coupon: Coupon | None, query: UserQuery) -> in
     if coupon is None:
         return price
     if coupon.is_expired:
-        raise ValueError(f"{coupon.code} has expired")
+        raise ValueError(
+            f"{coupon.code} has expired. Remove it or select an active coupon."
+        )
     if price < coupon.min_cart_value_inr:
         raise ValueError(
-            f"{coupon.code} requires a cart of at least ₹{coupon.min_cart_value_inr}"
+            f"{coupon.code} requires at least ₹{coupon.min_cart_value_inr}, got ₹{price}. Remove it or choose a qualifying listing."
         )
     if coupon.required_card is not None and coupon.required_card.casefold() not in (
         card.casefold() for card in query.user_cards
     ):
-        raise ValueError(f"{coupon.code} requires a {coupon.required_card} card")
+        raise ValueError(
+            f"{coupon.code} requires a {coupon.required_card} card, available cards: {query.user_cards}. Remove it or use a compatible coupon."
+        )
     if coupon.applicable_brands is not None and product.brand.casefold() not in (
         brand.casefold() for brand in coupon.applicable_brands
     ):
-        raise ValueError(f"{coupon.code} does not apply to {product.brand}")
+        raise ValueError(
+            f"{coupon.code} requires one of {coupon.applicable_brands}, got {product.brand}. Remove it or choose a qualifying brand."
+        )
 
     if coupon.applicable_stores is not None and product.store.casefold() not in (
         store.casefold() for store in coupon.applicable_stores
     ):
-        raise ValueError(f"{coupon.code} does not apply at {product.store}")
+        raise ValueError(
+            f"{coupon.code} requires one of {coupon.applicable_stores}, got {product.store}. Remove it or choose a qualifying store."
+        )
 
     discount = coupon.discount_value
     if coupon.discount_type == "percent":
@@ -43,11 +51,11 @@ def final_price(product: Product, coupon: Coupon | None, query: UserQuery) -> in
 
 def _requirement_error(product: Product, query: UserQuery) -> str | None:
     if query.brand is not None and product.brand.casefold() != query.brand.casefold():
-        return f"Requested {query.brand}, got {product.brand}"
+        return f"Requested {query.brand}, got {product.brand}. Choose a listing from the requested brand."
     if query.min_ram_gb is not None and product.ram_gb < query.min_ram_gb:
-        return f"Only {product.ram_gb} GB RAM, need {query.min_ram_gb} GB"
+        return f"Only {product.ram_gb} GB RAM, choose a variant with at least {query.min_ram_gb} GB"
     if query.min_storage_gb is not None and product.storage_gb < query.min_storage_gb:
-        return f"Only {product.storage_gb} GB storage, need {query.min_storage_gb} GB"
+        return f"Only {product.storage_gb} GB storage, choose a variant with at least {query.min_storage_gb} GB"
     return None
 
 
@@ -75,49 +83,70 @@ def _product(output: AgentOutput, catalog: Catalog) -> Product | None:
 
 
 def _coupon(output: AgentOutput, catalog: Catalog) -> Coupon | None:
-    return next(
-        (c for c in catalog.coupons if c.code == output.applied_coupon_code), None
-    )
+    if output.applied_coupon_code is None:
+        return None
+    code = output.applied_coupon_code.casefold()
+    return next((c for c in catalog.coupons if c.code.casefold() == code), None)
 
 
 def _result(name: str, error: str | None = None) -> CheckResult:
-    return CheckResult(name=name, passed=error is None, reason=error or "OK")
+    return CheckResult(
+        name=name, status="fail" if error else "pass", reason=error or "OK"
+    )
+
+
+def _skip(name: str, reason: str) -> CheckResult:
+    return CheckResult(name=name, status="skip", reason=reason)
+
+
+def _grounded_deal(
+    name: str, output: AgentOutput, catalog: Catalog
+) -> tuple[Product, Coupon | None] | CheckResult:
+    if output.recommended_product_id is None:
+        return _skip(name, "No product recommended")
+    product = _product(output, catalog)
+    coupon = _coupon(output, catalog)
+    if product is None:
+        error = f"Unknown product {output.recommended_product_id!r}. Use an exact catalog ID."
+    elif not product.in_stock:
+        error = f"{product.id} is out of stock. Choose an in-stock listing."
+    elif output.applied_coupon_code is not None and coupon is None:
+        error = f"Unknown coupon {output.applied_coupon_code!r}. Use a catalog code or omit the coupon."
+    else:
+        return product, coupon
+    if name == "grounding":
+        return _result(name, error)
+    return _skip(name, f"grounding failed: {error}")
 
 
 def check_grounding(
     query: UserQuery, output: AgentOutput, catalog: Catalog
 ) -> CheckResult:
-    product = _product(output, catalog)
-    if output.recommended_product_id is not None and product is None:
-        return _result("grounding", f"Unknown product {output.recommended_product_id}")
-    if product is not None and not product.in_stock:
-        return _result("grounding", f"{product.id} is out of stock")
-    if output.applied_coupon_code is not None and _coupon(output, catalog) is None:
-        return _result("grounding", f"Unknown coupon {output.applied_coupon_code}")
-    return _result("grounding")
+    deal = _grounded_deal("grounding", output, catalog)
+    return deal if isinstance(deal, CheckResult) else _result("grounding")
 
 
 def check_requirements(
     query: UserQuery, output: AgentOutput, catalog: Catalog
 ) -> CheckResult:
-    if output.recommended_product_id is None:
-        return _result("requirements")
-    product = _product(output, catalog)
-    if product is None:
-        return _result(
-            "requirements", f"Unknown product {output.recommended_product_id}"
-        )
-    return _result("requirements", _requirement_error(product, query))
+    deal = _grounded_deal("requirements", output, catalog)
+    if isinstance(deal, CheckResult):
+        return deal
+    return _result("requirements", _requirement_error(deal[0], query))
 
 
-def _actual_price(query: UserQuery, output: AgentOutput, catalog: Catalog) -> int:
-    product = _product(output, catalog)
-    if product is None:
-        raise ValueError(f"Unknown product {output.recommended_product_id}")
-    coupon = _coupon(output, catalog)
-    if output.applied_coupon_code is not None and coupon is None:
-        raise ValueError(f"Unknown coupon {output.applied_coupon_code}")
-    return final_price(product, coupon, query)
+def _actual_price(
+    name: str, query: UserQuery, output: AgentOutput, catalog: Catalog
+) -> int | CheckResult:
+    deal = _grounded_deal(name, output, catalog)
+    if isinstance(deal, CheckResult):
+        return deal
+    try:
+        return final_price(*deal, query)
+    except ValueError as error:
+        if name == "coupon_math":
+            return _result(name, str(error))
+        return _skip(name, f"coupon_math failed: {error}")
 
 
 def check_coupon_math(
@@ -128,16 +157,20 @@ def check_coupon_math(
             output.applied_coupon_code is not None
             or output.claimed_final_price_inr is not None
         ):
-            return _result("coupon_math", "Coupon or price supplied without a product")
+            return _result(
+                "coupon_math",
+                f"Received coupon {output.applied_coupon_code!r} and price {output.claimed_final_price_inr} "
+                "without a product. Clear both fields when abstaining.",
+            )
         return _result("coupon_math")
-    try:
-        price = _actual_price(query, output, catalog)
-    except ValueError as error:
-        return _result("coupon_math", str(error))
+    price = _actual_price("coupon_math", query, output, catalog)
+    if isinstance(price, CheckResult):
+        return price
     if output.claimed_final_price_inr != price:
         return _result(
             "coupon_math",
-            f"Expected ₹{price}, claimed {output.claimed_final_price_inr}",
+            f"Expected ₹{price}, claimed {output.claimed_final_price_inr}. "
+            "Set claimed_final_price_inr to the listing price minus the eligible discount.",
         )
     return _result("coupon_math")
 
@@ -145,31 +178,27 @@ def check_coupon_math(
 def check_budget(
     query: UserQuery, output: AgentOutput, catalog: Catalog
 ) -> CheckResult:
-    if output.recommended_product_id is None:
-        return _result("budget")
-    try:
-        price = _actual_price(query, output, catalog)
-    except ValueError as error:
-        return _result("budget", str(error))
+    price = _actual_price("budget", query, output, catalog)
+    if isinstance(price, CheckResult):
+        return price
     if price > query.budget_inr:
-        return _result("budget", f"₹{price} exceeds the ₹{query.budget_inr} budget")
+        return _result(
+            "budget",
+            f"₹{price} exceeds the ₹{query.budget_inr} budget. "
+            "Choose a cheaper deal or abstain if none qualifies.",
+        )
     return _result("budget")
 
 
 def check_cheapest_eligible(
     query: UserQuery, output: AgentOutput, catalog: Catalog
 ) -> CheckResult:
-    if output.recommended_product_id is None:
-        return _result("cheapest_eligible")
-    grounding = check_grounding(query, output, catalog)
+    price = _actual_price("cheapest_eligible", query, output, catalog)
+    if isinstance(price, CheckResult):
+        return price
     requirements = check_requirements(query, output, catalog)
-    for check in (grounding, requirements):
-        if not check.passed:
-            return _result("cheapest_eligible", check.reason)
-    try:
-        price = _actual_price(query, output, catalog)
-    except ValueError as error:
-        return _result("cheapest_eligible", str(error))
+    if requirements.status == "fail":
+        return _result("cheapest_eligible", requirements.reason)
     best = cheapest_eligible(query, catalog)
     if best is None:
         return _result("cheapest_eligible", "No eligible deal within budget")
@@ -205,4 +234,4 @@ def evaluate(query: UserQuery, output: AgentOutput, catalog: Catalog) -> EvalRep
         check_cheapest_eligible(query, output, catalog),
         check_abstention(query, output, catalog),
     ]
-    return EvalReport(passed=all(check.passed for check in checks), checks=checks)
+    return EvalReport(passed=all(c.status != "fail" for c in checks), checks=checks)

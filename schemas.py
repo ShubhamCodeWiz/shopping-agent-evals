@@ -1,6 +1,13 @@
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    NonNegativeInt,
+    PositiveInt,
+    field_validator,
+    model_validator,
+)
 
 
 class _Schema(BaseModel):
@@ -28,6 +35,13 @@ class Coupon(_Schema):
     applicable_stores: list[str] | None = None
     required_card: str | None = None
     is_expired: bool
+
+    @field_validator("applicable_brands", "applicable_stores")
+    @classmethod
+    def nonempty_restrictions(cls, values: list[str] | None) -> list[str] | None:
+        if values == []:
+            raise ValueError("Use None or a non-empty list")
+        return values
 
     @model_validator(mode="after")
     def check_percent(self) -> Self:
@@ -58,7 +72,7 @@ class AgentOutput(_Schema):
 
 class CheckResult(_Schema):
     name: str
-    passed: bool
+    status: Literal["pass", "fail", "skip"]
     reason: str
 
 

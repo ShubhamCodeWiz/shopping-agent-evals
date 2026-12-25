@@ -149,6 +149,36 @@
       "ram_gb": 6,
       "storage_gb": 128,
       "in_stock": true
+    },
+    {
+      "id": "am-edge50",
+      "name": "Edge 50 Fusion",
+      "brand": "Motorola",
+      "store": "Amazon",
+      "price_inr": 23499,
+      "ram_gb": 12,
+      "storage_gb": 256,
+      "in_stock": true
+    },
+    {
+      "id": "fk-p1",
+      "name": "P1 5G",
+      "brand": "realme",
+      "store": "Flipkart",
+      "price_inr": 14999,
+      "ram_gb": 6,
+      "storage_gb": 128,
+      "in_stock": true
+    },
+    {
+      "id": "am-narzo70",
+      "name": "Narzo 70 5G",
+      "brand": "realme",
+      "store": "Amazon",
+      "price_inr": 15000,
+      "ram_gb": 6,
+      "storage_gb": 128,
+      "in_stock": true
     }
   ],
   "coupons": [

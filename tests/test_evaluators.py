@@ -8,12 +8,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pydantic import ValidationError
 
 from evaluators import evaluate, final_price
-from schemas import AgentOutput, Catalog, Coupon, UserQuery
+from schemas import AgentOutput, Catalog, Coupon, Product, UserQuery
 
 CATALOG = Catalog.model_validate_json(
     (Path(__file__).parents[1] / "data/catalog.json").read_bytes()
 )
 SAMSUNG = UserQuery(budget_inr=16000, brand="Samsung", min_ram_gb=8, user_cards=[])
+PHONE = Product(
+    id="p1",
+    name="Test Phone",
+    brand="Samsung",
+    store="Amazon",
+    price_inr=15000,
+    ram_gb=8,
+    storage_gb=128,
+    in_stock=True,
+)
 
 
 def deal(product: str, coupon: str | None, price: int) -> AgentOutput:
@@ -105,9 +115,15 @@ def test_abstention() -> None:
 
 
 def test_coupon_brand_case() -> None:
-    product = CATALOG.products[0]
-    coupon = CATALOG.coupons[3].model_copy(update={"applicable_brands": ["samsung"]})
-    assert final_price(product, coupon, SAMSUNG) == 13950
+    coupon = Coupon(
+        code="BRAND",
+        discount_type="flat",
+        discount_value=500,
+        min_cart_value_inr=0,
+        applicable_brands=["samsung"],
+        is_expired=False,
+    )
+    assert final_price(PHONE, coupon, SAMSUNG) == 14500
 
 
 def test_percent_above_100_rejected() -> None:
@@ -129,6 +145,11 @@ def test_coupon_store() -> None:
 
 
 def test_min_cart_boundary() -> None:
-    product = CATALOG.products[0]
-    coupon = CATALOG.coupons[3].model_copy(update={"min_cart_value_inr": 14999})
-    assert final_price(product, coupon, SAMSUNG) == 13950
+    coupon = Coupon(
+        code="MIN",
+        discount_type="flat",
+        discount_value=500,
+        min_cart_value_inr=PHONE.price_inr,
+        is_expired=False,
+    )
+    assert final_price(PHONE, coupon, SAMSUNG) == 14500

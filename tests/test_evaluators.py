@@ -5,8 +5,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from pydantic import ValidationError
+
 from evaluators import evaluate, final_price
-from schemas import AgentOutput, Catalog, UserQuery
+from schemas import AgentOutput, Catalog, Coupon, UserQuery
 
 CATALOG = Catalog.model_validate_json(
     (Path(__file__).parents[1] / "data/catalog.json").read_bytes()
@@ -42,7 +44,9 @@ def deal(product: str, coupon: str | None, price: int) -> AgentOutput:
             deal("fk-m35-8", "GALAXY7", 15810),
         ),
         (
-            UserQuery(budget_inr=16000, brand="Samsung", min_ram_gb=8, user_cards=["hdfc"]),
+            UserQuery(
+                budget_inr=16000, brand="Samsung", min_ram_gb=8, user_cards=["hdfc"]
+            ),
             deal("fk-m35-8", "HDFC10", 15300),
         ),
     ],
@@ -104,3 +108,14 @@ def test_coupon_brand_case() -> None:
     product = CATALOG.products[0]
     coupon = CATALOG.coupons[3].model_copy(update={"applicable_brands": ["samsung"]})
     assert final_price(product, coupon, SAMSUNG) == 13950
+
+
+def test_percent_above_100_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Coupon(
+            code="BAD",
+            discount_type="percent",
+            discount_value=500,
+            min_cart_value_inr=0,
+            is_expired=False,
+        )

@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, PositiveInt, model_validator
 
 
 class _Schema(BaseModel):
@@ -27,6 +27,12 @@ class Coupon(_Schema):
     applicable_brands: list[str] | None = None
     required_card: str | None = None
     is_expired: bool
+
+    @model_validator(mode="after")
+    def check_percent(self) -> Self:
+        if self.discount_type == "percent" and self.discount_value > 100:
+            raise ValueError("percent discount cannot exceed 100")
+        return self
 
 
 class Catalog(_Schema):

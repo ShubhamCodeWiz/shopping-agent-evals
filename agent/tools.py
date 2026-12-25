@@ -16,7 +16,7 @@ TOOLS: list[ChatCompletionToolParam] = [
         "type": "function",
         "function": {
             "name": "quote_price",
-            "description": "Check stock and coupon eligibility and compute the price before budget and spec checks.",
+            "description": "Returns the price after an optional coupon. Does not check budget, brand, RAM or storage.",
             "parameters": QUOTE_ARGS.json_schema(),
         },
     },

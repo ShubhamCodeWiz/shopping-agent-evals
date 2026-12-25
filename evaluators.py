@@ -27,6 +27,12 @@ def final_price(product: Product, coupon: Coupon | None, query: UserQuery) -> in
         brand.casefold() for brand in coupon.applicable_brands
     ):
         raise ValueError(f"{coupon.code} does not apply to {product.brand}")
+
+    if coupon.applicable_stores is not None and product.store.casefold() not in (
+        store.casefold() for store in coupon.applicable_stores
+    ):
+        raise ValueError(f"{coupon.code} does not apply at {product.store}")
+
     discount = coupon.discount_value
     if coupon.discount_type == "percent":
         discount = price * discount // 100

@@ -174,7 +174,8 @@
       "discount_value": 1500,
       "min_cart_value_inr": 18000,
       "is_expired": false,
-      "required_card": "SBI"
+      "required_card": "SBI",
+      "applicable_stores" : ["Amazon"]
     },
     {
       "code": "GALAXY7",

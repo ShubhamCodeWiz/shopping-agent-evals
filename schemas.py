@@ -25,6 +25,7 @@ class Coupon(_Schema):
     max_discount_inr: NonNegativeInt | None = None
     min_cart_value_inr: NonNegativeInt
     applicable_brands: list[str] | None = None
+    applicable_stores: list[str] | None = None
     required_card: str | None = None
     is_expired: bool
 

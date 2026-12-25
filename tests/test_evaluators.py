@@ -119,3 +119,10 @@ def test_percent_above_100_rejected() -> None:
             min_cart_value_inr=0,
             is_expired=False,
         )
+
+
+def test_coupon_store() -> None:
+    query = UserQuery(budget_inr=25000, user_cards=["SBI"])
+    report = evaluate(query, deal("fk-edge50", "SBI1500", 21499), CATALOG)
+    failures = {c.name: c.reason for c in report.checks if not c.passed}
+    assert "Flipkart" in failures["coupon_math"]

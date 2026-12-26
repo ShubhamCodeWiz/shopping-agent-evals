@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
+from unittest.mock import call, patch
 
-import httpx
 import pytest
 from pydantic_ai import ModelHTTPError, UsageLimitExceeded
 from pydantic_ai.messages import (
@@ -13,13 +13,16 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.models.groq import GroqModel
-from pydantic_ai.providers.groq import GroqProvider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.guardrail import validate_runtime
-from agent.shopping_agent import run_agent
+from agent.shopping_agent import (
+    V1_INSTRUCTIONS,
+    V2_INSTRUCTIONS,
+    _format_catalog,
+    run_agent,
+)
 from agent.tools import quote_price_for_query
 from shared.schemas import AgentOutput, AgentRunResult, Catalog, UserQuery
 
@@ -44,7 +47,8 @@ def test_v1_full_catalog_and_no_guardrail() -> None:
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         prompt = messages[0].parts[-1]
         assert isinstance(prompt, UserPromptPart) and isinstance(prompt.content, str)
-        assert all(p.id in prompt.content for p in CATALOG.products)
+        assert _format_catalog(CATALOG) in prompt.content
+        assert info.instructions == V1_INSTRUCTIONS
         assert not info.function_tools
         assert info.model_request_parameters.output_mode == "native"
         return ModelResponse(parts=[TextPart(BAD.model_dump_json())])
@@ -56,6 +60,12 @@ def test_v1_full_catalog_and_no_guardrail() -> None:
     assert result.total_tokens > 0 and result.latency_ms >= 0
 
 
+def final_answer(info: AgentInfo, output: AgentOutput) -> ModelResponse:
+    return ModelResponse(
+        parts=[ToolCallPart(info.output_tools[0].name, output.model_dump())]
+    )
+
+
 @pytest.mark.parametrize("last", [GOOD, BAD])
 def test_v2_quote_and_one_retry(last: AgentOutput) -> None:
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -64,7 +74,8 @@ def test_v2_quote_and_one_retry(last: AgentOutput) -> None:
             assert isinstance(part, UserPromptPart)
             assert isinstance(part.content, str)
             for product in CATALOG.products:
-                assert (f'"{product.id}"' in part.content) == product.in_stock
+                assert (f"\n{product.id}|" in part.content) == product.in_stock
+            assert info.instructions == V2_INSTRUCTIONS
             assert [tool.name for tool in info.function_tools] == ["quote_price"]
             return ModelResponse(
                 parts=[
@@ -74,13 +85,14 @@ def test_v2_quote_and_one_retry(last: AgentOutput) -> None:
                     )
                 ]
             )
-        if isinstance(part, ToolReturnPart):
+        if isinstance(part, ToolReturnPart) and part.tool_name == "quote_price":
             assert part.content == {"eligible": True, "final_price_inr": 15810}
-            return ModelResponse(parts=[TextPart(BAD.model_dump_json())])
-        assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
+            return final_answer(info, BAD)
+        assert isinstance(part, ToolReturnPart) and part.outcome == "retried"
+        assert isinstance(part.content, str)
         errors = validate_runtime(QUERY, BAD, CATALOG)
         assert len(errors) == 2 and all(error in part.content for error in errors)
-        return ModelResponse(parts=[TextPart(last.model_dump_json())])
+        return final_answer(info, last)
 
     result = run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
     assert result.output == last and result.version == "v2"
@@ -91,11 +103,12 @@ def test_v2_guardrail_sees_hidden_stock() -> None:
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         part = messages[-1].parts[-1]
         if len(messages) > 1:
-            assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
+            assert isinstance(part, ToolReturnPart) and part.outcome == "retried"
+            assert isinstance(part.content, str)
             assert "out of stock" in part.content
-            return ModelResponse(parts=[TextPart(GOOD.model_dump_json())])
+            return final_answer(info, GOOD)
         hidden = GOOD.model_copy(update={"recommended_product_id": "cr-m35-8"})
-        return ModelResponse(parts=[TextPart(hidden.model_dump_json())])
+        return final_answer(info, hidden)
 
     result = run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
     assert result.output == GOOD and result.guardrail_retries == 1
@@ -113,28 +126,88 @@ def test_v2_request_limit() -> None:
 
     with pytest.raises(UsageLimitExceeded):
         run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
-    assert calls == 4
+    assert calls == 5
 
 
-def test_rate_limit_is_bounded() -> None:
+def test_format_catalog() -> None:
+    coupon = CATALOG.coupons[0].model_copy(
+        update={"applicable_brands": ["Samsung", "Apple"]}
+    )
+    catalog = Catalog(
+        products=[CATALOG.products[2]], coupons=[coupon, CATALOG.coupons[1]]
+    )
+    assert _format_catalog(catalog).splitlines() == [
+        "Products (id|name|brand|store|price_inr|ram_gb|storage_gb|in_stock)",
+        "cr-m35-8|Galaxy M35 5G|Samsung|Croma|14999|8|128|False",
+        "Coupons (code|type|value|max_cap|min_cart|brands|stores|card|expired)",
+        "SAVE500|flat|500|-|15000|Samsung,Apple|-|-|False",
+        "HDFC10|percent|10|2000|10000|-|-|HDFC|False",
+    ]
+
+
+def test_live_setup_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart(GOOD.model_dump_json())])
+
+    model = FunctionModel(respond)
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    with (
+        patch("agent.shopping_agent.logfire") as logfire,
+        patch("agent.shopping_agent._logfire_ready", False),
+        patch("agent.shopping_agent.load_dotenv") as load,
+        patch("agent.shopping_agent.AsyncGroq") as client,
+        patch("agent.shopping_agent.GroqProvider"),
+        patch("agent.shopping_agent.GroqModel", return_value=model),
+    ):
+        run_agent(QUERY, CATALOG, model=model)
+        load.assert_not_called()
+        logfire.configure.assert_not_called()
+        logfire.instrument_pydantic_ai.assert_not_called()
+        run_agent(QUERY, CATALOG)
+        run_agent(QUERY, CATALOG)
+        client.assert_called_with(api_key="fake", max_retries=0)
+        logfire.configure.assert_called_once_with(
+            send_to_logfire="if-token-present", console=False
+        )
+        logfire.instrument_pydantic_ai.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("status", "delays"), [(429, [5, 5]), (500, [])])
+def test_rate_limit_is_bounded(status: int, delays: list[int]) -> None:
     attempts = 0
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         nonlocal attempts
         attempts += 1
-        return httpx.Response(
-            429, headers={"retry-after": "0.001"}, json={"error": {"message": "busy"}}
-        )
+        raise ModelHTTPError(status, "fake", "busy")
 
-    provider = GroqProvider(
-        api_key="fake",
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    with (
+        patch("agent.shopping_agent.sleep") as sleep,
+        pytest.raises(ModelHTTPError) as caught,
+    ):
+        run_agent(QUERY, CATALOG, model=FunctionModel(respond))
+    assert caught.value.status_code == status and attempts == len(delays) + 1
+    assert sleep.call_args_list == [call(delay) for delay in delays]
+
+
+def test_rate_limit_recovers() -> None:
+    errors = iter(
+        [
+            ModelHTTPError(
+                429, "fake", "Try again in 1s", headers={"Retry-After": "45"}
+            ),
+            ModelHTTPError(429, "fake", "Please try again in 2.5s."),
+        ]
     )
-    with pytest.raises(ModelHTTPError) as caught:
-        run_agent(
-            QUERY, CATALOG, model=GroqModel("openai/gpt-oss-120b", provider=provider)
-        )
-    assert caught.value.status_code == 429 and attempts == 3
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if error := next(errors, None):
+            raise error
+        return ModelResponse(parts=[TextPart(GOOD.model_dump_json())])
+
+    with patch("agent.shopping_agent.sleep") as sleep:
+        assert run_agent(QUERY, CATALOG, model=FunctionModel(respond)).output == GOOD
+    assert sleep.call_args_list == [call(30), call(2.5)]
 
 
 @pytest.mark.parametrize(

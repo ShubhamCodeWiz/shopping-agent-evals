@@ -1,4 +1,4 @@
-from shared.pricing import final_price, find_coupon, find_product, requirement_error
+from shared.pricing import final_price, find_coupon, find_product
 from shared.schemas import AgentOutput, Catalog, UserQuery
 
 
@@ -18,15 +18,27 @@ def validate_runtime(
         return [f"Unknown product {output.recommended_product_id!r}. Use a catalog ID."]
     if not product.in_stock:
         return [f"{product.id} is out of stock. Choose an in-stock listing."]
-    coupon = find_coupon(output.applied_coupon_code, catalog)
-    if output.applied_coupon_code is not None and coupon is None:
-        return [
-            f"Unknown coupon {output.applied_coupon_code!r}. Use a catalog code or omit it."
-        ]
 
     errors: list[str] = []
-    if error := requirement_error(product, query):
-        errors.append(error)
+    if query.brand is not None and product.brand.casefold() != query.brand.casefold():
+        errors.append(
+            f"Requested {query.brand}, got {product.brand}. Choose the requested brand."
+        )
+    if query.min_ram_gb is not None and product.ram_gb < query.min_ram_gb:
+        errors.append(
+            f"Need at least {query.min_ram_gb} GB RAM, got {product.ram_gb} GB."
+        )
+    if query.min_storage_gb is not None and product.storage_gb < query.min_storage_gb:
+        errors.append(
+            f"Need at least {query.min_storage_gb} GB storage, got {product.storage_gb} GB."
+        )
+
+    coupon = find_coupon(output.applied_coupon_code, catalog)
+    if output.applied_coupon_code is not None and coupon is None:
+        errors.append(
+            f"Unknown coupon {output.applied_coupon_code!r}. Use a catalog code or omit it."
+        )
+        return errors
     try:
         price = final_price(product, coupon, query)
     except ValueError as exc:

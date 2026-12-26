@@ -1,20 +1,27 @@
-import json
 import sys
 from pathlib import Path
-from unittest.mock import Mock, patch
 
 import httpx
 import pytest
-from groq import Groq, RateLimitError
-from groq.types.chat import ChatCompletion
-from pydantic import ValidationError
+from pydantic_ai import ModelHTTPError, UsageLimitExceeded
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.groq import GroqModel
+from pydantic_ai.providers.groq import GroqProvider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agent.guardrail import validate_runtime
 from agent.shopping_agent import run_agent
-from agent.tools import TOOLS, quote_price
-from shared.schemas import AgentOutput, Catalog, UserQuery
+from agent.tools import quote_price_for_query
+from shared.schemas import AgentOutput, AgentRunResult, Catalog, UserQuery
 
 CATALOG = Catalog.model_validate_json(
     (Path(__file__).resolve().parents[1] / "data/catalog.json").read_bytes()
@@ -26,173 +33,155 @@ GOOD = AgentOutput(
     claimed_final_price_inr=15810,
     reasoning="Fits the request",
 )
-BAD = GOOD.model_copy(update={"claimed_final_price_inr": 1})
+BAD = AgentOutput(
+    recommended_product_id="am-m35-6",
+    claimed_final_price_inr=1,
+    reasoning="Wrong variant",
+)
 
 
-def reply(arguments: str, tool: str | None = None) -> ChatCompletion:
-    calls = (
-        [
-            {
-                "id": "call1",
-                "type": "function",
-                "function": {"name": tool, "arguments": arguments},
-            }
-        ]
-        if tool
-        else None
-    )
-    return ChatCompletion.model_validate(
-        {
-            "id": "mock",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "openai/gpt-oss-120b",
-            "choices": [
-                {
-                    "index": 0,
-                    "finish_reason": "tool_calls" if tool else "stop",
-                    "message": {
-                        "role": "assistant",
-                        "content": None if tool else arguments,
-                        "tool_calls": calls,
-                    },
-                }
-            ],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
-        }
-    )
+def test_v1_full_catalog_and_no_guardrail() -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompt = messages[0].parts[-1]
+        assert isinstance(prompt, UserPromptPart) and isinstance(prompt.content, str)
+        assert all(p.id in prompt.content for p in CATALOG.products)
+        assert not info.function_tools
+        assert info.model_request_parameters.output_mode == "native"
+        return ModelResponse(parts=[TextPart(BAD.model_dump_json())])
 
-
-def submit(output: AgentOutput) -> ChatCompletion:
-    return reply(output.model_dump_json(), "submit_recommendation")
-
-
-QUOTE = reply('{"product_id":"fk-m35-8","coupon_code":"galaxy7"}', "quote_price")
-
-
-def test_v1() -> None:
-    client = Mock()
-    client.create.return_value = reply(GOOD.model_dump_json())
-    result = run_agent(QUERY, CATALOG, client=client)
-    assert result.output == GOOD and result.version == "v1"
-    assert result.api_calls == client.create.call_count == 1
-    assert result.total_tokens == 12 and result.latency_ms >= 0
-    assert result.guardrail_retries == 0
-    request = client.create.call_args.kwargs
-    assert "tools" not in request
-    assert request["model"] == "openai/gpt-oss-120b"
-    assert request["reasoning_effort"] == "low" and request["temperature"] == 0
-    assert request["response_format"]["json_schema"] == {
-        "name": "AgentOutput",
-        "strict": False,
-        "schema": AgentOutput.model_json_schema(),
-    }
-
-
-def test_v1_rejects_malformed_output_without_retry() -> None:
-    client = Mock()
-    client.create.return_value = reply(
-        '{"reasoning":"ok","claimed_final_price_inr":"1"}'
-    )
-    with pytest.raises(ValidationError):
-        run_agent(QUERY, CATALOG, client=client)
-    client.create.assert_called_once()
+    result = run_agent(QUERY, CATALOG, model=FunctionModel(respond))
+    assert isinstance(result, AgentRunResult)
+    assert result.output == BAD and result.version == "v1"
+    assert result.api_calls == 1 and result.guardrail_retries == 0
+    assert result.total_tokens > 0 and result.latency_ms >= 0
 
 
 @pytest.mark.parametrize("last", [GOOD, BAD])
-def test_v2_quote_and_single_retry(last: AgentOutput) -> None:
-    client = Mock()
-    client.create.side_effect = [QUOTE, submit(BAD), submit(last)]
-    result = run_agent(QUERY, CATALOG, "v2", client)
+def test_v2_quote_and_one_retry(last: AgentOutput) -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        part = messages[-1].parts[-1]
+        if len(messages) == 1:
+            assert isinstance(part, UserPromptPart)
+            assert isinstance(part.content, str)
+            for product in CATALOG.products:
+                assert (f'"{product.id}"' in part.content) == product.in_stock
+            assert [tool.name for tool in info.function_tools] == ["quote_price"]
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        "quote_price",
+                        {"product_id": "fk-m35-8", "coupon_code": "galaxy7"},
+                    )
+                ]
+            )
+        if isinstance(part, ToolReturnPart):
+            assert part.content == {"eligible": True, "final_price_inr": 15810}
+            return ModelResponse(parts=[TextPart(BAD.model_dump_json())])
+        assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
+        errors = validate_runtime(QUERY, BAD, CATALOG)
+        assert len(errors) == 2 and all(error in part.content for error in errors)
+        return ModelResponse(parts=[TextPart(last.model_dump_json())])
+
+    result = run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
     assert result.output == last and result.version == "v2"
-    assert result.api_calls == client.create.call_count == 3
-    assert result.guardrail_retries == 1 and result.total_tokens == 36
-    request = client.create.call_args.kwargs
-    assert request["tools"] == TOOLS[1:]
-    assert TOOLS[1]["function"]["parameters"] == AgentOutput.model_json_schema()
-    messages = request["messages"]
-    assert json.loads(messages[-3]["content"]) == {
-        "eligible": True,
-        "final_price_inr": 15810,
-    }
-    assert json.loads(messages[-1]["content"]) == validate_runtime(QUERY, BAD, CATALOG)
+    assert result.api_calls == 3 and result.guardrail_retries == 1
 
 
-def test_v2_schema_retry() -> None:
-    client = Mock()
-    client.create.side_effect = [
-        reply('{"unknown":true}', "submit_recommendation"),
-        submit(GOOD),
-    ]
-    result = run_agent(QUERY, CATALOG, "v2", client)
+def test_v2_guardrail_sees_hidden_stock() -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        part = messages[-1].parts[-1]
+        if len(messages) > 1:
+            assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
+            assert "out of stock" in part.content
+            return ModelResponse(parts=[TextPart(GOOD.model_dump_json())])
+        hidden = GOOD.model_copy(update={"recommended_product_id": "cr-m35-8"})
+        return ModelResponse(parts=[TextPart(hidden.model_dump_json())])
+
+    result = run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
     assert result.output == GOOD and result.guardrail_retries == 1
 
 
-def test_v2_step_limit() -> None:
-    client = Mock()
-    client.create.return_value = QUOTE
-    with pytest.raises(RuntimeError, match="four steps"):
-        run_agent(QUERY, CATALOG, "v2", client)
-    assert client.create.call_count == 4
+def test_v2_request_limit() -> None:
+    calls = 0
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        return ModelResponse(
+            parts=[ToolCallPart("quote_price", {"product_id": "fk-m35-8"})]
+        )
+
+    with pytest.raises(UsageLimitExceeded):
+        run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
+    assert calls == 4
 
 
-def test_runtime_does_not_grade_optimality_or_abstention() -> None:
-    query = QUERY.model_copy(update={"budget_inr": 20000})
-    expensive = GOOD.model_copy(
-        update={"applied_coupon_code": None, "claimed_final_price_inr": 16999}
-    )
-    assert validate_runtime(query, expensive, CATALOG) == []
-    assert validate_runtime(query, AgentOutput(reasoning="No match"), CATALOG) == []
-    errors = validate_runtime(QUERY, expensive, CATALOG)
-    assert len(errors) == 1 and "16000" in errors[0]
-
-
-@pytest.mark.parametrize(
-    ("product", "code", "error"),
-    [
-        ("am-m35-6", "GALAXY7", "RAM"),
-        ("cr-m35-8", None, "out of stock"),
-        ("missing", None, "Unknown product"),
-        ("fk-m35-8", "fake", "Unknown coupon"),
-        ("fk-m35-8", "OLD50", "expired"),
-    ],
-)
-def test_runtime_errors(product: str, code: str | None, error: str) -> None:
-    output = GOOD.model_copy(
-        update={"recommended_product_id": product, "applied_coupon_code": code}
-    )
-    errors = validate_runtime(QUERY, output, CATALOG)
-    assert error in errors[0]
-    if error != "RAM":
-        quote = json.loads(quote_price(product, code, query=QUERY, catalog=CATALOG))
-        assert quote["eligible"] is False and error in quote["reason"]
-
-
-@pytest.mark.parametrize("limited", [1, 3])
-def test_rate_limit(limited: int) -> None:
+def test_rate_limit_is_bounded() -> None:
     attempts = 0
 
     def respond(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
-        if attempts <= limited:
-            return httpx.Response(
-                429, headers={"retry-after": "2"}, json={"error": "busy"}
-            )
-        return httpx.Response(200, json=reply(GOOD.model_dump_json()).model_dump())
+        return httpx.Response(
+            429, headers={"retry-after": "0.001"}, json={"error": {"message": "busy"}}
+        )
 
-    with (
-        Groq(
-            api_key="fake",
-            http_client=httpx.Client(transport=httpx.MockTransport(respond)),
-        ) as client,
-        patch("agent.shopping_agent.time.sleep") as sleep,
-    ):
-        if limited == 1:
-            result = run_agent(QUERY, CATALOG, client=client)
-            assert result.api_calls == attempts == 2
-            sleep.assert_called_once_with(2)
-        else:
-            with pytest.raises(RateLimitError):
-                run_agent(QUERY, CATALOG, client=client)
-            assert attempts == 3 and sleep.call_count == 2
+    provider = GroqProvider(
+        api_key="fake",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    )
+    with pytest.raises(ModelHTTPError) as caught:
+        run_agent(
+            QUERY, CATALOG, model=GroqModel("openai/gpt-oss-120b", provider=provider)
+        )
+    assert caught.value.status_code == 429 and attempts == 3
+
+
+@pytest.mark.parametrize(
+    ("coupon", "expected"),
+    [
+        (None, ["OnePlus", "RAM", "storage", "14999", "10000"]),
+        ("missing", ["OnePlus", "RAM", "storage", "Unknown coupon"]),
+        ("OLD50", ["OnePlus", "RAM", "storage", "expired"]),
+    ],
+)
+def test_all_actionable_errors(coupon: str | None, expected: list[str]) -> None:
+    query = UserQuery(
+        brand="OnePlus",
+        min_ram_gb=8,
+        min_storage_gb=256,
+        budget_inr=10000,
+        user_cards=[],
+    )
+    output = BAD.model_copy(update={"applied_coupon_code": coupon})
+    errors = validate_runtime(query, output, CATALOG)
+    assert len(errors) == len(expected)
+    assert all(word in message for word, message in zip(expected, errors, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("product", "error"), [("missing", "Unknown product"), ("cr-m35-8", "out of stock")]
+)
+def test_unavailable_product_short_circuits(product: str, error: str) -> None:
+    output = BAD.model_copy(
+        update={"recommended_product_id": product, "applied_coupon_code": "unknown"}
+    )
+    errors = validate_runtime(QUERY, output, CATALOG)
+    assert len(errors) == 1 and error in errors[0]
+    quote = quote_price_for_query(product, None, QUERY, CATALOG)
+    assert quote["eligible"] is False and error in str(quote["reason"])
+
+
+def test_no_product_and_nonoptimal_deal() -> None:
+    empty = AgentOutput(reasoning="No match")
+    assert validate_runtime(QUERY, empty, CATALOG) == []
+    for stray in [
+        empty.model_copy(update={"claimed_final_price_inr": 0}),
+        empty.model_copy(update={"applied_coupon_code": "missing"}),
+    ]:
+        assert len(validate_runtime(QUERY, stray, CATALOG)) == 1
+    query = QUERY.model_copy(update={"budget_inr": 20000})
+    expensive = GOOD.model_copy(
+        update={"applied_coupon_code": None, "claimed_final_price_inr": 16999}
+    )
+    assert validate_runtime(query, expensive, CATALOG) == []

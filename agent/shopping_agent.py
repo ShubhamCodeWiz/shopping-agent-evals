@@ -42,7 +42,7 @@ Rules:
 
 V2_INSTRUCTIONS = """Pick the cheapest listed product meeting every user requirement within budget after at most one valid coupon.
 Rules:
-- Do NOT calculate discounts or check coupon eligibility in your head. Call quote_price (in parallel for promising candidates) to verify exact eligibility and final_price_inr.
+- Do NOT calculate discounts or check coupon eligibility in your head. Call quote_price (one call at a time, one product and coupon per call) to verify exact eligibility and final_price_inr.
 - Only recommend a deal verified by quote_price, using its exact integer final_price_inr.
 - If no product qualifies within budget, set recommended_product_id, applied_coupon_code, and claimed_final_price_inr to null.
 - Keep reasoning to 1-2 short sentences."""
@@ -76,7 +76,7 @@ async def quote_price(
 ) -> dict[str, object]:
     """Always verify prices and coupons before finalizing a recommendation.
 
-    Call in parallel for multiple candidates. Pass None for the no-coupon price.
+    Call once per product and coupon. Wait for the result before the next call.
     """
     return quote_price_for_query(
         product_id, coupon_code, ctx.deps.query, ctx.deps.catalog
@@ -175,7 +175,7 @@ def run_agent(
                 deps=deps,
                 model=model,
                 usage=usage,
-                usage_limits=UsageLimits(request_limit=5),
+                usage_limits=UsageLimits(request_limit=10),
             )
             break
         except ModelHTTPError as error:

@@ -65,6 +65,11 @@ v2_agent = Agent(
 )
 
 
+
+
+
+
+
 @v2_agent.tool
 async def quote_price(
     ctx: RunContext[ShoppingDeps], product_id: str, coupon_code: str | None = None

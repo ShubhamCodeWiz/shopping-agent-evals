@@ -88,3 +88,5 @@ class AgentRunResult(_Schema):
     total_tokens: NonNegativeInt
     latency_ms: NonNegativeInt
     guardrail_retries: NonNegativeInt
+
+

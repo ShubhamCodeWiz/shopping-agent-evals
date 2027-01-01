@@ -6,7 +6,7 @@ from typing import Literal
 
 import logfire
 from dotenv import load_dotenv
-from groq import AsyncGroq
+from openai import AsyncOpenAI
 from pydantic_ai import (
     Agent,
     ModelRetry,
@@ -17,8 +17,8 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
-from pydantic_ai.models.groq import GroqModel, GroqModelSettings
-from pydantic_ai.providers.groq import GroqProvider
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
+from pydantic_ai.providers.openai import OpenAIProvider
 
 from shared.schemas import AgentOutput, AgentRunResult, Catalog, UserQuery
 
@@ -47,7 +47,9 @@ Rules:
 - If no product qualifies within budget, set recommended_product_id, applied_coupon_code, and claimed_final_price_inr to null.
 - Keep reasoning to 1-2 short sentences."""
 
-SETTINGS = GroqModelSettings(groq_reasoning_effort="low", temperature=0)
+SETTINGS = OpenAIChatModelSettings(
+    openai_reasoning_effort="low", temperature=0, extra_body={"max_tokens": 4000}
+)
 
 v1_agent = Agent(
     deps_type=ShoppingDeps,
@@ -150,10 +152,14 @@ def run_agent(
     if model is None:
         load_dotenv()
         _setup_logfire()
-        client = AsyncGroq(api_key=os.environ["GROQ_API_KEY"], max_retries=0)
-        model = GroqModel(
-            "openai/gpt-oss-120b",
-            provider=GroqProvider(groq_client=client),
+        client = AsyncOpenAI(
+            base_url="https://api.sarvam.ai/v2",
+            api_key=os.environ["SARVAM_API_KEY"],
+            max_retries=0,
+        )
+        model = OpenAIChatModel(
+            "deepseekv4.1-flash-1214",
+            provider=OpenAIProvider(openai_client=client),
         )
 
     deps = ShoppingDeps(query, catalog)

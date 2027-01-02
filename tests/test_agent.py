@@ -23,7 +23,7 @@ from agent.shopping_agent import (
     _format_catalog,
     run_agent,
 )
-from agent.tools import quote_price_for_query
+from agent.tools import eligible_deals_for_query, quote_price_for_query
 from shared.schemas import AgentOutput, AgentRunResult, Catalog, UserQuery
 
 CATALOG = Catalog.model_validate_json(
@@ -73,20 +73,40 @@ def test_v2_quote_and_one_retry(last: AgentOutput) -> None:
         if len(messages) == 1:
             assert isinstance(part, UserPromptPart)
             assert isinstance(part.content, str)
-            for product in CATALOG.products:
-                assert (f"\n{product.id}|" in part.content) == product.in_stock
+            assert "fk-m35-8" not in part.content
+            assert "OLD50" not in part.content
+            assert QUERY.model_dump_json(exclude_none=True) in part.content
             assert info.instructions == V2_INSTRUCTIONS
-            assert [tool.name for tool in info.function_tools] == ["quote_price"]
+            assert [tool.name for tool in info.function_tools] == ["eligible_deals"]
+            schema = info.function_tools[0].parameters_json_schema
+            assert set(schema["properties"]) == {
+                "budget_inr",
+                "brand",
+                "min_ram_gb",
+                "min_storage_gb",
+                "user_cards",
+            }
             return ModelResponse(
                 parts=[
                     ToolCallPart(
-                        "quote_price",
-                        {"product_id": "fk-m35-8", "coupon_code": "galaxy7"},
+                        "eligible_deals",
+                        {
+                            "budget_inr": QUERY.budget_inr,
+                            "brand": QUERY.brand,
+                            "min_ram_gb": QUERY.min_ram_gb,
+                            "min_storage_gb": QUERY.min_storage_gb,
+                            "user_cards": QUERY.user_cards,
+                        },
                     )
                 ]
             )
-        if isinstance(part, ToolReturnPart) and part.tool_name == "quote_price":
-            assert part.content == {"eligible": True, "final_price_inr": 15810}
+        if isinstance(part, ToolReturnPart) and part.tool_name == "eligible_deals":
+            assert part.content["eligible"] is True
+            assert part.content["deals"][0] == {
+                "product_id": "fk-m35-8",
+                "coupon_code": "GALAXY7",
+                "final_price_inr": 15810,
+            }
             return final_answer(info, BAD)
         assert isinstance(part, ToolReturnPart) and part.outcome == "retried"
         assert isinstance(part.content, str)
@@ -121,12 +141,50 @@ def test_v2_request_limit() -> None:
         nonlocal calls
         calls += 1
         return ModelResponse(
-            parts=[ToolCallPart("quote_price", {"product_id": "fk-m35-8"})]
+            parts=[
+                ToolCallPart(
+                    "eligible_deals",
+                    {
+                        "budget_inr": QUERY.budget_inr,
+                        "brand": QUERY.brand,
+                        "min_ram_gb": QUERY.min_ram_gb,
+                        "min_storage_gb": QUERY.min_storage_gb,
+                        "user_cards": QUERY.user_cards,
+                    },
+                )
+            ]
         )
 
     with pytest.raises(UsageLimitExceeded):
         run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
-    assert calls == 5
+    assert calls == 10
+
+
+def test_v2_eligible_deals_normalizes_null_brand() -> None:
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        "eligible_deals",
+                        {
+                            "budget_inr": 30000,
+                            "brand": " None ",
+                            "min_ram_gb": 8,
+                            "min_storage_gb": 256,
+                            "user_cards": [],
+                        },
+                    )
+                ]
+            )
+        part = messages[-1].parts[-1]
+        assert isinstance(part, ToolReturnPart) and part.tool_name == "eligible_deals"
+        assert any(
+            deal["product_id"] == "cr-nord-ce4" for deal in part.content["deals"]
+        )
+        return final_answer(info, GOOD)
+
+    run_agent(QUERY, CATALOG, "v2", FunctionModel(respond))
 
 
 def test_format_catalog() -> None:
@@ -145,19 +203,16 @@ def test_format_catalog() -> None:
     ]
 
 
-def test_live_setup_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_live_setup_only_once() -> None:
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         return ModelResponse(parts=[TextPart(GOOD.model_dump_json())])
 
     model = FunctionModel(respond)
-    monkeypatch.setenv("GROQ_API_KEY", "fake")
     with (
         patch("agent.shopping_agent.logfire") as logfire,
         patch("agent.shopping_agent._logfire_ready", False),
         patch("agent.shopping_agent.load_dotenv") as load,
-        patch("agent.shopping_agent.AsyncGroq") as client,
-        patch("agent.shopping_agent.GroqProvider"),
-        patch("agent.shopping_agent.GroqModel", return_value=model),
+        patch("agent.shopping_agent.build_model", return_value=model) as build,
     ):
         run_agent(QUERY, CATALOG, model=model)
         load.assert_not_called()
@@ -165,7 +220,7 @@ def test_live_setup_only_once(monkeypatch: pytest.MonkeyPatch) -> None:
         logfire.instrument_pydantic_ai.assert_not_called()
         run_agent(QUERY, CATALOG)
         run_agent(QUERY, CATALOG)
-        client.assert_called_with(api_key="fake", max_retries=0)
+        assert build.call_count == 2
         logfire.configure.assert_called_once_with(
             send_to_logfire="if-token-present", console=False
         )
@@ -243,6 +298,34 @@ def test_unavailable_product_short_circuits(product: str, error: str) -> None:
     assert len(errors) == 1 and error in errors[0]
     quote = quote_price_for_query(product, None, QUERY, CATALOG)
     assert quote["eligible"] is False and error in str(quote["reason"])
+
+
+def test_eligible_deals_are_capped_sorted_and_filter_expired() -> None:
+    query = UserQuery(budget_inr=30000, user_cards=["HDFC", "SBI"])
+    result = eligible_deals_for_query(query, CATALOG)
+    deals = result["deals"]
+    assert result["eligible"] is True
+    assert len(deals) == 5
+    assert [deal["final_price_inr"] for deal in deals] == sorted(
+        deal["final_price_inr"] for deal in deals
+    )
+    assert all(deal["coupon_code"] != "OLD50" for deal in deals)
+
+
+def test_eligible_deals_empty_and_abstention_normalization() -> None:
+    query = UserQuery(brand="No such brand", budget_inr=0, user_cards=[])
+    assert eligible_deals_for_query(query, CATALOG) == {"eligible": False, "deals": []}
+    output = AgentOutput(
+        recommended_product_id=" None ",
+        applied_coupon_code="null",
+        claimed_final_price_inr=None,
+        reasoning="No eligible deal",
+    )
+    assert output.recommended_product_id is None
+    assert output.applied_coupon_code is None
+    invalid_abstention = output.model_copy(update={"claimed_final_price_inr": 0})
+    errors = validate_runtime(query, invalid_abstention, CATALOG)
+    assert len(errors) == 1 and "use 0 for the price" in errors[0]
 
 
 def test_no_product_and_nonoptimal_deal() -> None:

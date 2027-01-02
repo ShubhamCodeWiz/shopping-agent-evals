@@ -1,4 +1,3 @@
-import os
 import re
 from dataclasses import dataclass
 from time import monotonic_ns, sleep
@@ -6,7 +5,6 @@ from typing import Literal
 
 import logfire
 from dotenv import load_dotenv
-from openai import AsyncOpenAI
 from pydantic_ai import (
     Agent,
     ModelRetry,
@@ -17,13 +15,13 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models import Model
-from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
-from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from shared.schemas import AgentOutput, AgentRunResult, Catalog, UserQuery
 
 from .guardrail import validate_runtime
-from .tools import quote_price_for_query
+from .llm import build_model
+from .tools import eligible_deals_for_query
 
 
 @dataclass
@@ -42,14 +40,14 @@ Rules:
 
 V2_INSTRUCTIONS = """Pick the cheapest listed product meeting every user requirement within budget after at most one valid coupon.
 Rules:
-- Do NOT calculate discounts or check coupon eligibility in your head. Call quote_price (one call at a time, one product and coupon per call) to verify exact eligibility and final_price_inr.
-- Only recommend a deal verified by quote_price, using its exact integer final_price_inr.
-- If no product qualifies within budget, set recommended_product_id, applied_coupon_code, and claimed_final_price_inr to null.
+- Read the query fields from the user prompt and call eligible_deals once, passing budget_inr, brand, min_ram_gb, min_storage_gb, and user_cards as flat arguments. Use null for optional fields that are absent.
+- The tool applies product requirements, stock, coupon eligibility, discount caps, and budget checks in Python, and returns up to five deals cheapest-first.
+- Recommend the first returned deal and copy its exact product_id, coupon_code, and final_price_inr. Do not calculate or alter prices.
+- If eligible_deals returns no deals, abstain: set recommended_product_id, applied_coupon_code, and claimed_final_price_inr to null/None.
+- When abstaining, applied_coupon_code and claimed_final_price_inr must both be null/None, never 0.
 - Keep reasoning to 1-2 short sentences."""
 
-SETTINGS = OpenAIChatModelSettings(
-    openai_reasoning_effort="low", temperature=0, extra_body={"max_tokens": 4000}
-)
+SETTINGS = ModelSettings(temperature=0)
 
 v1_agent = Agent(
     deps_type=ShoppingDeps,
@@ -63,7 +61,7 @@ v2_agent = Agent(
     output_type=AgentOutput,
     instructions=V2_INSTRUCTIONS,
     model_settings=SETTINGS,
-    retries=1,
+    retries=3,
 )
 
 
@@ -73,16 +71,28 @@ v2_agent = Agent(
 
 
 @v2_agent.tool
-async def quote_price(
-    ctx: RunContext[ShoppingDeps], product_id: str, coupon_code: str | None = None
+async def eligible_deals(
+    ctx: RunContext[ShoppingDeps],
+    budget_inr: int,
+    brand: str | None = None,
+    min_ram_gb: int | None = None,
+    min_storage_gb: int | None = None,
+    user_cards: list[str] | None = None,
 ) -> dict[str, object]:
-    """Always verify prices and coupons before finalizing a recommendation.
-
-    Call once per product and coupon. Wait for the result before the next call.
     """
-    return quote_price_for_query(
-        product_id, coupon_code, ctx.deps.query, ctx.deps.catalog
+    Find the five cheapest eligible deals using the query fields passed as arguments.
+    Use this tool instead of calculating prices or eligibility in the agent.
+    """
+    if brand is not None and brand.strip().casefold() in {"none", "null", ""}:
+        brand = None
+    query = UserQuery(
+        budget_inr=budget_inr,
+        brand=brand,
+        min_ram_gb=min_ram_gb,
+        min_storage_gb=min_storage_gb,
+        user_cards=user_cards or [],
     )
+    return eligible_deals_for_query(query, ctx.deps.catalog)
 
 
 @v2_agent.output_validator
@@ -152,47 +162,52 @@ def run_agent(
     if model is None:
         load_dotenv()
         _setup_logfire()
-        client = AsyncOpenAI(
-            base_url="https://api.sarvam.ai/v2",
-            api_key=os.environ["SARVAM_API_KEY"],
-            max_retries=0,
-        )
-        model = OpenAIChatModel(
-            "deepseekv4.1-flash-1214",
-            provider=OpenAIProvider(openai_client=client),
-        )
+        model = build_model()
 
     deps = ShoppingDeps(query, catalog)
     visible = catalog
     if version == "v2":
         visible = Catalog(
             products=[p for p in catalog.products if p.in_stock],
-            coupons=catalog.coupons,
+            coupons=[c for c in catalog.coupons if not c.is_expired],
         )
+
     prompt = (
-        f"Query {query.model_dump_json(exclude_none=True)}\n{_format_catalog(visible)}"
+        (
+            f"{_format_catalog(visible)}\n"
+            if version == "v1"
+            else ""
+        )
+        + f"Query {query.model_dump_json(exclude_none=True)}"
     )
+
     agent = v1_agent if version == "v1" else v2_agent
     usage = RunUsage()
-    for attempt in range(3):
-        try:
-            result = agent.run_sync(
-                prompt,
-                deps=deps,
-                model=model,
-                usage=usage,
-                usage_limits=UsageLimits(request_limit=10),
-            )
-            break
-        except ModelHTTPError as error:
-            if error.status_code != 429 or attempt == 2:
-                raise
-            sleep(_retry_delay(error))
+
+    with logfire.span("run_agent {version}", version=version):
+        for attempt in range(3):
+            try:
+                result = agent.run_sync(
+                    prompt,
+                    deps=deps,
+                    model=model,
+                    usage=usage,
+                    usage_limits=UsageLimits(request_limit=10),
+                )
+                break
+            except ModelHTTPError as error:
+                if error.status_code != 429 or attempt == 2:
+                    raise
+                print(f"[429 debug] headers={error.headers}")  # remove once limit is diagnosed
+                sleep(_retry_delay(error))
+
     return AgentRunResult(
         output=result.output,
         version=version,
         api_calls=result.usage.requests,
         total_tokens=result.usage.total_tokens,
+        input_tokens=result.usage.input_tokens or 0,
+        cache_read_tokens=result.usage.cache_read_tokens or 0,
         latency_ms=(monotonic_ns() - start) // 1_000_000,
         guardrail_retries=deps.guardrail_retries,
     )

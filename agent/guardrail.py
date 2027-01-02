@@ -10,7 +10,10 @@ def validate_runtime(
             output.applied_coupon_code is not None
             or output.claimed_final_price_inr is not None
         ):
-            return ["Clear both coupon and price when no product is recommended."]
+            return [
+                "When abstaining, set applied_coupon_code and claimed_final_price_inr "
+                "to null/None; do not return a coupon or use 0 for the price."
+            ]
         return []
 
     product = find_product(output.recommended_product_id, catalog)

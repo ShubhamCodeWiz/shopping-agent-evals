@@ -69,6 +69,12 @@ class AgentOutput(_Schema):
     claimed_final_price_inr: NonNegativeInt | None = None
     reasoning: str
 
+    @field_validator("recommended_product_id", "applied_coupon_code", mode="before")
+    @classmethod
+    def normalize_none(cls, v):
+        if isinstance(v, str) and v.strip().lower() in ("none", "null", ""):
+            return None
+        return v
 
 class CheckResult(_Schema):
     name: str
@@ -86,7 +92,8 @@ class AgentRunResult(_Schema):
     version: Literal["v1", "v2"]
     api_calls: NonNegativeInt
     total_tokens: NonNegativeInt
+    input_tokens: NonNegativeInt = 0
+    cache_read_tokens: NonNegativeInt = 0
     latency_ms: NonNegativeInt
     guardrail_retries: NonNegativeInt
-
 

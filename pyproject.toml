@@ -8,9 +8,8 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "groq>=1.7.0",
     "logfire>=6.3.0",
-    "pydantic-ai-slim[groq,openai]>=2.84.0",
+    "pydantic-ai-slim[openai,groq,anthropic,google]>=2.84.0",
     "python-dotenv>=1.2.4",
 ]
 
